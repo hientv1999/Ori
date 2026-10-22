@@ -279,6 +279,9 @@ volatile bool g_unknown_peer_pending  = false;
 uint16_t      g_unknown_peer_conn     = 0xFFFF; // BLE_HS_CONN_HANDLE_NONE
 uint32_t      g_unknown_peer_deadline = 0;
 
+// Advertising watchdog period — see check_advertising_alive().
+constexpr uint32_t ADV_WATCHDOG_INTERVAL_MS = 5000;
+
 // "Connect on Orion" minimum-linger (setup only). When the passkey modal closes
 // on bonding, the "Connect on Orion" base screen (spinner) is revealed. Orion
 // can send SyncControl{BEGIN} almost immediately after, and poll() drains all
@@ -355,6 +358,49 @@ static bool conn_matches(NimBLEConnInfo& info, const uint8_t addr[6]) {
 static void load_both_bond_addrs(uint8_t orion_addr[6], uint8_t iphone_addr[6]) {
     ble_manager::load_bond_addr(ble_manager::BOND_KEY_ORION,  orion_addr);
     ble_manager::load_bond_addr(ble_manager::BOND_KEY_IPHONE, iphone_addr);
+}
+
+// True when `handle` is a live link to the bonded peer at `addr`. The
+// g_*_connected flags are written from both the NimBLE host task and the main
+// task's event drain, so a race can leave one set after its link is gone — or
+// pointing at a handle the controller has since reused for the other peer.
+// Advertising decisions check the real link instead of trusting the flag: a
+// stale "iPhone connected" keeps Ori silent for as long as Orion stays connected.
+static bool bonded_link_live(bool flag, uint16_t handle, const uint8_t addr[6]) {
+    if (!flag || handle == BLE_HS_CONN_HANDLE_NONE) return false;
+    if (ble_manager::is_bond_slot_empty(addr)) return false;
+    struct ble_gap_conn_desc desc;
+    if (ble_gap_conn_find(handle, &desc) != 0) return false;
+    return memcmp(desc.peer_id_addr.val,  addr, 6) == 0 ||
+           memcmp(desc.peer_ota_addr.val, addr, 6) == 0;
+}
+
+// Why advertising should be OFF given the current bonds and live links, or
+// nullptr when it should be on. Shared by restart_advertising() and
+// check_advertising_alive() so the two can never disagree about which
+// silences are intended. OTA quiet mode is each caller's own check.
+static const char* advertising_off_reason(const uint8_t orion_addr[6],
+                                          const uint8_t iphone_addr[6]) {
+    bool orion_bonded  = !ble_manager::is_bond_slot_empty(orion_addr);
+    bool iphone_bonded = !ble_manager::is_bond_slot_empty(iphone_addr);
+    bool orion_live    = bonded_link_live(g_orion_connected,  g_orion_conn,  orion_addr);
+    bool iphone_live   = bonded_link_live(g_iphone_connected, g_iphone_conn, iphone_addr);
+
+    // Both bonded peers are already connected — nothing to advertise for.
+    // Re-armed by onDisconnect when either drops (so the missing peer can
+    // reconnect), and by onConnect after the first of the two reconnects.
+    if (orion_bonded && iphone_bonded && orion_live && iphone_live) {
+        return "both bonded peers connected";
+    }
+    // Orion is bonded + connected and there is no iPhone bond — Orion is
+    // already here, and a fresh iPhone is only solicited from the re-pair
+    // screen (which opens the pairing window). If Orion later drops,
+    // onDisconnect re-arms undirected advertising so it can reconnect; opening
+    // the re-pair screen re-arms it for the iPhone.
+    if (orion_bonded && orion_live && !iphone_bonded && !g_iphone_pairing_window) {
+        return "Orion connected, iPhone slot empty, not pairing";
+    }
+    return nullptr;
 }
 
 // Address to persist for a NEW bond: the resolved identity (stable across
@@ -462,7 +508,9 @@ static void maybe_restart_advertising_after_connect(bool is_orion, bool is_iphon
     //     must survive an Orion (re)connect, or the iPhone can never see Ori
     //     (this is the "advertising disappears at the pairing screen" bug).
     // We skip this for an UNKNOWN peer — that's a fresh pairing in progress,
-    // and re-advertising mid-bond would invite a second connection.
+    // and re-advertising mid-bond would invite a second connection. A bonded
+    // peer whose private address only resolves once the link encrypts also
+    // looks unknown here; onAuthenticationComplete() runs this again for it.
     // restart_advertising() stops again on its own once both are connected.
     bool known_peer = is_orion || is_iphone;
     bool both_bonded = !ble_manager::is_bond_slot_empty(orion_addr) &&
@@ -687,6 +735,9 @@ public:
                 ev.type = BleEventType::OrionConnected;
                 ev.data.conn_handle = handle;
                 eq_push(ev);
+                // onConnect took it for an unknown peer and left advertising
+                // off — make the decision it would have made for a known one.
+                maybe_restart_advertising_after_connect(true, false, orion_addr, iphone_addr);
             }
             return;
         }
@@ -696,6 +747,7 @@ public:
             // NOT post for it, so ANCS discovery + subscription run only now that
             // the link is encrypted. on_iphone_connected() is idempotent if the
             // event somehow arrives twice.
+            bool resolved_late = (g_iphone_conn != handle);
             g_iphone_connected = true;
             g_iphone_conn      = handle;
             {
@@ -703,6 +755,10 @@ public:
                 ev.type = BleEventType::IphoneConnected;
                 ev.data.conn_handle = handle;
                 eq_push(ev);
+            }
+            // Same as the Orion branch above.
+            if (resolved_late) {
+                maybe_restart_advertising_after_connect(false, true, orion_addr, iphone_addr);
             }
             return;
         }
@@ -1495,6 +1551,58 @@ static void check_chunk_reassembly_timeouts() {
     }
 }
 
+// Advertising watchdog. Every path that turns advertising off is meant to pair
+// with one that turns it back on, but some don't:
+//   • NimBLE ends advertising itself when it edits the controller's resolving
+//     list (ble_gap_preempt → ADV_COMPLETE / BLE_HS_EPREEMPTED). NimBLE-Arduino
+//     resumes after a host reset, not after a preemption.
+//   • adv->start() can fail, and nothing retries it.
+//   • A link from a peer onConnect didn't recognise stops advertising and is
+//     never followed by a restart unless that link drops.
+// Each one leaves Ori invisible until the next connect or disconnect.
+// Overnight, with the iPhone away and Orion's link steady, there isn't one,
+// so the phone can't reconnect in the morning. Re-arm whenever advertising has
+// been off for two checks in a row while the bonds say it should be on — two,
+// not one, so this never cuts across a restart already running on the host task.
+// Pairing windows are skipped: those flows deliberately hold advertising off
+// around an unknown peer mid-bond, and they are short and supervised by the UI.
+static void check_advertising_alive() {
+    static uint32_t s_last_check_ms  = 0;
+    static bool     s_off_last_check = false;
+    uint32_t now_ms = (uint32_t)millis();
+    if (now_ms - s_last_check_ms < ADV_WATCHDOG_INTERVAL_MS) return;
+    s_last_check_ms = now_ms;
+
+    if (g_quiescing || g_ota_adv_suppress || g_iphone_wipe_pending ||
+        g_iphone_pairing_window || is_orion_pairing_allowed() || !ble_hs_synced()) {
+        s_off_last_check = false;
+        return;
+    }
+
+    uint8_t orion_addr[6]  = {};
+    uint8_t iphone_addr[6] = {};
+    load_both_bond_addrs(orion_addr, iphone_addr);
+    if (ble_gap_adv_active() || advertising_off_reason(orion_addr, iphone_addr)) {
+        s_off_last_check = false;
+        return;
+    }
+    if (!s_off_last_check) {
+        s_off_last_check = true;
+        return;
+    }
+    s_off_last_check = false;
+
+    NimBLEServer* server = NimBLEDevice::getServer();
+    LOG("[ble] adv watchdog: advertising off but wanted — re-arming "
+        "(orion flag=%d live=%d, iphone flag=%d live=%d, links=%u)\n",
+        (int)g_orion_connected,
+        (int)bonded_link_live(g_orion_connected, g_orion_conn, orion_addr),
+        (int)g_iphone_connected,
+        (int)bonded_link_live(g_iphone_connected, g_iphone_conn, iphone_addr),
+        server ? (unsigned)server->getConnectedCount() : 0u);
+    restart_advertising();
+}
+
 void poll() {
     BleEvent ev;
     while (eq_pop(ev)) {
@@ -1650,6 +1758,7 @@ void poll() {
     check_orioning_modal_deferred_show();
     check_orion_handshake_timeout();
     check_unknown_peer_timeout();
+    check_advertising_alive();
     check_deferred_factory_reset();
     drain_ancs_notifications();
     check_chunk_reassembly_timeouts();
@@ -1804,29 +1913,13 @@ void restart_advertising() {
     uint8_t iphone_addr[6] = {};
     load_both_bond_addrs(orion_addr, iphone_addr);
 
+    if (const char* why = advertising_off_reason(orion_addr, iphone_addr)) {
+        LOG("[ble] adv: stopped (%s)\n", why);
+        return;
+    }
+
     bool orion_bonded  = !is_bond_slot_empty(orion_addr);
     bool iphone_bonded = !is_bond_slot_empty(iphone_addr);
-
-    if (orion_bonded && iphone_bonded &&
-        g_orion_connected && g_iphone_connected) {
-        // Both bonded peers are already connected — nothing to advertise for.
-        // Re-armed by onDisconnect when either drops (so the missing peer can
-        // reconnect), and by onConnect after the first of the two reconnects.
-        LOG("[ble] adv: stopped (both bonded peers connected)\n");
-        adv->stop();
-        return;
-    }
-
-    // Orion is bonded + connected and there is no iPhone bond — nothing to
-    // advertise for: Orion is already here, and a fresh iPhone is only solicited
-    // from the re-pair screen (which opens the pairing window). Stay silent until
-    // then. If Orion later drops, onDisconnect re-arms undirected advertising so
-    // it can reconnect; opening the re-pair screen re-arms it for the iPhone.
-    if (orion_bonded && g_orion_connected && !iphone_bonded && !g_iphone_pairing_window) {
-        LOG("[ble] adv: stopped (Orion connected, iPhone slot empty, not pairing)\n");
-        adv->stop();
-        return;
-    }
     // NOTE: when both peers are bonded but one (or both) is disconnected — e.g.
     // after a power cycle — we fall through to UNDIRECTED connectable advertising
     // below, NOT directed. Undirected lets EITHER central reconnect on its own:
@@ -1910,17 +2003,19 @@ void restart_advertising() {
     scanData.setName(g_ble_name.c_str());
     adv->setScanResponseData(scanData);
 
-    // Advertising interval. All public undirected advertising runs at 100 ms:
-    // it only happens when a bond slot is still open (Orion unbonded, or Orion
-    // bonded but iPhone slot empty), so keeping it fast means iPhone (ANCS)
-    // discovery stays snappy in every case the user might be pairing. Once both
-    // peers are bonded we switch to directed advertising (early-return above)
-    // and this path is never reached.
+    // Advertising interval: 100 ms for every public undirected state
+    // (ble-protocol.md §2). Ori is wall-powered, so fast advertising costs
+    // nothing and keeps both pairing and bonded reconnects snappy.
     uint32_t interval_ms = 100;
     adv->setMinInterval((uint16_t)(interval_ms * 1000 / 625));
     adv->setMaxInterval((uint16_t)(interval_ms * 1000 / 625));
 
-    adv->start();
+    if (!adv->start()) {
+        // NimBLE logs the rc. Nothing retries a failed start on its own except
+        // check_advertising_alive().
+        LOG("[ble] adv: start FAILED\n");
+        return;
+    }
     LOG("[ble] adv: public undirected %s flag=0x%02X interval=%u ms\n",
                    advertise_ancs ? "(ANCS pairing)" : "(Orion)",
                    (unsigned)mfr_flag, (unsigned)interval_ms);

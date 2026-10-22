@@ -71,6 +71,7 @@ Factory reset zeroes both NVS entries and clears both NimBLE bond records.
 | iPhone unpaired (`on_unpair_phone`) | Delete iPhone bond + zero `iphone_addr`. Orion connected → advertising stops (nothing to solicit until re-pair screen opens); Orion disconnected → restart public undirected. **ANCS UUID is advertised only once the re-pair screen opens** (`set_iphone_pairing_window(true)`), not on unpair itself. |
 | Orion bond formed (Step 2) | iPhone slot empty → public undirected (`0x01`→`0x02`). Once Orion connected with no re-pair window open, advertising stops (re-armed on drop or re-pair window). |
 | Factory reset | Wipe both bonds + NVS → restart public undirected, `0x01 SETUP` |
+| Advertising found off while the table above says it should be on (main-task watchdog, every 5 s, outside pairing windows and OTA) | Re-arm after two consecutive misses. Covers stops nothing else re-arms: NimBLE preempting advertising to edit its resolving list, a failed start, a peer recognised only once the link encrypts. "Connected" in this table means a live link to the bonded address, not just Ori's own flag. |
 
 ### Advertising payload
 
