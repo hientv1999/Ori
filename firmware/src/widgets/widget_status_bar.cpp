@@ -37,6 +37,13 @@
 namespace {
 
 constexpr int16_t PAD_X         = 12;
+// Extra left inset on top of PAD_X, so the date/time block starts 16 px
+// further right than the bar's own edge padding (requested 2026-09-28).
+// Applied to the LEFT pad only: the flex spacer between the datetime block
+// and the right cluster absorbs it, so the ANCS icons / phone icon / mode
+// toggle keep their existing PAD_X inset from the right edge. They can't be
+// shifted right to match anyway — PAD_X is 12, so there is no room to give.
+constexpr int16_t PAD_LEFT_EXTRA = 16;
 constexpr int16_t ICON_SIZE     = 60;
 constexpr int16_t ICON_GAP      = 14;
 constexpr int16_t PHONE_SIZE    = 64;
@@ -731,7 +738,7 @@ static lv_obj_t* make_bar_container(lv_obj_t* parent) {
     lv_obj_set_style_bg_color(bar, theme::color(theme::COLOR_BG), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(bar, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_pad_all(bar, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_left(bar, PAD_X, LV_PART_MAIN);
+    lv_obj_set_style_pad_left(bar, PAD_X + PAD_LEFT_EXTRA, LV_PART_MAIN);
     lv_obj_set_style_pad_right(bar, PAD_X, LV_PART_MAIN);
     lv_obj_set_style_border_color(bar, theme::color(theme::COLOR_DIVIDER), LV_PART_MAIN);
     lv_obj_set_style_border_side(bar, LV_BORDER_SIDE_BOTTOM, LV_PART_MAIN);

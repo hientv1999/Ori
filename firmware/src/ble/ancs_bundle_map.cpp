@@ -55,7 +55,7 @@ static const Entry k_map[] = {
     { "com.venmo.Venmo",                "venmo",                   "Venmo"                  },
     { "com.skype.skype",                "skype",                   "Skype"                  },
     { "com.paypal.PPClient",            "paypal",                  "PayPal"                 },
-    { "com.wealthsimple.wealthsimple",  "wealthsimple",            "Wealthsimple"           },
+    { "com.wealthsimple.trade",         "wealthsimple",            "Wealthsimple"           },   // CONFIRMED from a real notification
     // Bundle IDs below are best-effort guesses EXCEPT where marked CONFIRMED,
     // which means the id was read off a real notification's own
     // "[ancs] attr ... app=<id>" log line. A wrong id costs only the brand
