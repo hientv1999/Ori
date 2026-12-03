@@ -2192,6 +2192,7 @@ static void revert_unconfirmed_orion_bond() {
 }
 
 bool is_orion_connected()  { return g_orion_connected;  }
+bool is_iphone_connected() { return g_iphone_connected; }
 uint16_t orion_conn_handle() { return g_orion_conn; }
 
 void on_orion_bonded(uint16_t conn_handle, const uint8_t peer_addr[6]) {

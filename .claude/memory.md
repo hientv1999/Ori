@@ -17,6 +17,24 @@ Stable facts with no better home. Only update if a fundamental decision changes.
 
 ---
 
+## Connectivity pivot to WiFi (decided 2026-10-21, not yet implemented)
+
+Until the rewrite lands, the rules files (`ble-protocol.md`, `connectivity.md`, `ota.md`, `setup-flow.md`, …) still describe the old all-BLE design. Decisions:
+
+| Concern | Decision |
+|---|---|
+| Orion ↔ Ori | WiFi, same local network only — mDNS discovery, direct encrypted link, one-time pairing code shown on Ori. No cloud relay. The Ori Sync GATT service, Orion bond slot, passkey pairing, and BLE firmware update all go. |
+| iPhone | **BLE kept for ANCS only.** Ori stays the ANCS client (notifications, call control, phone battery, Low Battery Alert, iPhone Info); Orion's mirror receives it from Ori over WiFi. Why the PC can't be the ANCS client: Windows' `BluetoothLEAdvertisementPublisher` forbids the 128-bit Service Solicitation AD type (`0x15`) iOS needs before it engages ANCS — Phone Link gets around it with an iOS App Clip, i.e. its own iPhone app. |
+| Calendar | Ori fetches the ICS feed itself over HTTPS. Orion's XML import stays, only to obtain the ICS URL (+ name/email) and hand it to Ori. |
+| Time | SNTP on Ori. The iPhone CTS backup goes. |
+| Weather | Ori fetches Open-Meteo itself; Orion still supplies the resolved location (precise geolocation / manual pin). |
+| Firmware update | Orion sends the image over WiFi, user-initiated in Orion as today. |
+| Profile, photo, Time Off, Device Settings, media mode | Same content; Orion sends it over WiFi. |
+| WiFi provisioning | SoftAP hotspot + captive setup page, joined by scanning a QR code on Ori's screen. Password WiFi (WPA2/WPA3-Personal) only — no WPA2-Enterprise. |
+| Prove on hardware first | RGB-LCD drift under WiFi PSRAM traffic (the bounce buffer was removed — `hardware.md`); WiFi + BLE coexistence on the one radio. |
+
+---
+
 ## Library Versions
 
 | Library | Pinned version |

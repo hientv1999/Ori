@@ -116,6 +116,7 @@ void wipe_iphone_bond();
 // ── Runtime state queries ──────────────────────────────────────────────────
 
 bool is_orion_connected();
+bool is_iphone_connected();
 
 // Returns the NimBLE conn_handle for the Orion connection, or
 // BLE_HS_CONN_HANDLE_NONE if not connected.

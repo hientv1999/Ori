@@ -33,8 +33,10 @@ STUB = """\
 """
 
 libdeps = env.subst("$PROJECT_LIBDEPS_DIR")
+# Each PlatformIO environment installs its own copy of LVGL under
+# libdeps/<env>, so patch the copy belonging to the env being built.
 stub_path = os.path.join(
-    libdeps, "ori", "lvgl",
+    libdeps, env.subst("$PIOENV"), "lvgl",
     "src", "draw", "sw", "blend", "helium",
     "lv_blend_helium.S",
 )

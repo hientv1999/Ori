@@ -67,6 +67,9 @@
 #include "theme.h"
 #include "widgets/widget_profile_card.h"
 #include "touch_gt911.h"
+#if ORI_WIFI_TEST
+#include "wifi_test.h"
+#endif
 
 // Arduino-ESP32 defaults the loop task to an 8192-byte stack. ble_manager::poll()
 // calls gatt_server::set_device_status() -> NimBLECharacteristic::notify(), which
@@ -197,6 +200,11 @@ void setup() {
     ble_manager::init();
     mem_snapshot("after ble_manager");
 
+#if ORI_WIFI_TEST
+    wifi_test::init();
+    mem_snapshot("after wifi_test");
+#endif
+
     LOG("[ori] setup complete\n");
     LOG("[mem] --- SRAM 'min' = watermark (lowest ever seen since boot) ---\n");
 }
@@ -223,6 +231,9 @@ void loop() {
     // ------------------------------------------------------------------
     lvgl_input::feed(points, n);
     screen_manager::poll_serial();  // before timer so a screen change renders this iteration
+#if ORI_WIFI_TEST
+    wifi_test::poll();
+#endif
     lv_timer_handler();
 
     // 100 Hz loop. LVGL refreshes at 60 Hz, touch is INT-driven, nothing
